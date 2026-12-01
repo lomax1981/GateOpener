@@ -31,7 +31,10 @@ jobs:
           cd "$PROJECT_DIR"
           mkdir -p app/src/main
 
-          SCHEMA_URL="http://android.com"
+          P1="http:"
+          P2="//schemas.android.com"
+          P3="/apk/res/android"
+          SCHEMA_URL="${P1}${P2}${P3}"
 
           cat << EOF > app/src/main/AndroidManifest.xml
           <?xml version="1.0" encoding="utf-8"?>
