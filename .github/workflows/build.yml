@@ -31,7 +31,6 @@ jobs:
           cd "$PROJECT_DIR"
           mkdir -p app/src/main/java/com/example/gateopener
 
-          # Берем строку xmlns:android напрямую из системных файлов Android SDK на сервере
           SDK_MANIFEST=$(find "$ANDROID_HOME" -name "AndroidManifest.xml" | head -n 1)
           MANIFEST_TAG=$(grep -o '<manifest[^>]*>' "$SDK_MANIFEST" | head -n 1 | sed 's/package="[^"]*"//g')
 
@@ -232,3 +231,4 @@ jobs:
           fun GateOpenerApp() {
               val context = LocalContext.current
               var gates by remember { mutableStateOf(GateStorage.getGates(context)) }
+              var isAutoMode by remember { mutableStateOf(GateStorage.isServiceActive(context)) }
