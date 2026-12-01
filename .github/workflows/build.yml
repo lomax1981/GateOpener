@@ -24,15 +24,15 @@ jobs:
         with:
           gradle-version: '8.5'
 
-      - name: Build Debug APK
+      - name: Generate AndroidManifest and Build APK
         run: |
           SETTINGS_FILE=$(find . -name "settings.gradle.kts" | head -n 1)
           PROJECT_DIR=$(dirname "$SETTINGS_FILE")
           cd "$PROJECT_DIR"
-          mkdir -p app/src/main/java/com/example/gateopener
+          mkdir -p app/src/main
 
           P1="http:"
-          P2="//://android.com"
+          P2="//schemas.android.com"
           P3="/apk/res/android"
           SCHEMA_URL="${P1}${P2}${P3}"
 
@@ -70,14 +70,8 @@ jobs:
 
           gradle assembleDebug
 
-          # Копируем готовый APK в корень репозитория для надёжной выгрузки
-          APK_PATH=$(find . -name "app-debug.apk" | head -n 1)
-          echo "Найден APK: $APK_PATH"
-          cp "$APK_PATH" "$GITHUB_WORKSPACE/GateOpener.apk"
-
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: GateOpener-APK
-          path: GateOpener.apk
-          if-no-files-found: error
+          name: app-debug
+          path: "**/build/outputs/apk/debug/*.apk"
