@@ -11,227 +11,36 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v4
         with:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.5'
 
-      - name: Build Debug APK
+      - name: Build APK
         run: |
           SETTINGS_FILE=$(find . -name "settings.gradle.kts" | head -n 1)
-          PROJECT_DIR=$(dirname "$SETTINGS_FILE")
-          cd "$PROJECT_DIR"
-          mkdir -p app/src/main/java/com/example/gateopener
+          cd "$(dirname "$SETTINGS_FILE")"
+          gradle assembleDebug
+          cp "$(find . -name "app-debug.apk" | head -n 1)" "$GITHUB_WORKSPACE/GateOpener.apk"
 
-          SDK_MANIFEST=$(find "$ANDROID_HOME" -name "AndroidManifest.xml" | head -n 1)
-          MANIFEST_TAG=$(grep -o '<manifest[^>]*>' "$SDK_MANIFEST" | head -n 1 | sed 's/package="[^"]*"//g')
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GateOpener-APK
+          path: GateOpener.apk
 
-          cat << EOF > app/src/main/AndroidManifest.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          $MANIFEST_TAG
-              <uses-permission android:name="android.permission.CALL_PHONE" />
-              <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
-              <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
-              <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
-              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
-              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-
-              <application
-                  android:allowBackup="true"
-                  android:label="Шлагбаум"
-                  android:supportsRtl="true"
-                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
-                  <activity
-                      android:name=".MainActivity"
-                      android:exported="true">
-                      <intent-filter>
-                          <action android:name="android.intent.action.MAIN" />
-                          <category android:name="android.intent.category.LAUNCHER" />
-                      </intent-filter>
-                  </activity>
-                  <service
-                      android:name=".LocationService"
-                      android:exported="false"
-                      android:foregroundServiceType="location" />
-              </application>
-          </manifest>
-          EOF
-
-          cat << 'EOF' > app/src/main/java/com/example/gateopener/LocationService.kt
-          package com.example.gateopener
-
-          import android.Manifest
-          import android.app.NotificationChannel
-          import android.app.NotificationManager
-          import android.app.PendingIntent
-          import android.app.Service
-          import android.content.Intent
-          import android.content.pm.PackageManager
-          import android.location.Location
-          import android.os.Build
-          import android.os.IBinder
-          import android.os.Looper
-          import androidx.core.app.NotificationCompat
-          import androidx.core.content.ContextCompat
-          import com.google.android.gms.location.*
-
-          class LocationService : Service() {
-
-              private lateinit var fusedLocationClient: FusedLocationProviderClient
-              private lateinit var locationCallback: LocationCallback
-              private val lastTriggeredMap = mutableMapOf<String, Long>()
-              private val cooldownMillis = 3 * 60 * 1000L
-
-              override fun onCreate() {
-                  super.onCreate()
-                  fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
-                  createNotificationChannel()
-
-                  locationCallback = object : LocationCallback() {
-                      override fun onLocationResult(result: LocationResult) {
-                          val location = result.lastLocation ?: return
-                          checkGates(location)
-                      }
-                  }
-              }
-
-              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-                  val pendingIntent = PendingIntent.getActivity(
-                      this, 0, Intent(this, MainActivity::class.java),
-                      PendingIntent.FLAG_IMMUTABLE
-                  )
-
-                  val notification = NotificationCompat.Builder(this, "gate_channel")
-                      .setContentTitle("Автооткрытие шлагбаума активно")
-                      .setContentText("Отслеживание приближения к въездам...")
-                      .setSmallIcon(android.R.drawable.ic_menu_mylocation)
-                      .setContentIntent(pendingIntent)
-                      .setOngoing(true)
-                      .build()
-
-                  startForeground(101, notification)
-                  startLocationUpdates()
-                  return START_STICKY
-              }
-
-              private fun startLocationUpdates() {
-                  if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-                      stopSelf()
-                      return
-                  }
-
-                  val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 3000L)
-                      .setMinUpdateIntervalMillis(2000L)
-                      .build()
-
-                  fusedLocationClient.requestLocationUpdates(request, locationCallback, Looper.getMainLooper())
-              }
-
-              private fun checkGates(currentLocation: Location) {
-                  val gates = GateStorage.getGates(this)
-                  val now = System.currentTimeMillis()
-
-                  for (gate in gates) {
-                      if (!gate.autoOpenEnabled) continue
-
-                      val gateLocation = Location("").apply {
-                          latitude = gate.lat
-                          longitude = gate.lon
-                      }
-                      val distance = currentLocation.distanceTo(gateLocation)
-
-                      if (distance <= gate.radiusMeters) {
-                          val lastTime = lastTriggeredMap[gate.id] ?: 0L
-                          if (now - lastTime > cooldownMillis) {
-                              lastTriggeredMap[gate.id] = now
-                              CallHelper.makeCall(this, gate.phone)
-                          }
-                      }
-                  }
-              }
-
-              private fun createNotificationChannel() {
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                      val channel = NotificationChannel(
-                          "gate_channel",
-                          "Геолокация шлагбаумов",
-                          NotificationManager.IMPORTANCE_LOW
-                      )
-                      getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-                  }
-              }
-
-              override fun onDestroy() {
-                  fusedLocationClient.removeLocationUpdates(locationCallback)
-                  super.onDestroy()
-              }
-
-              override fun onBind(intent: Intent?): IBinder? = null
-          }
-          EOF
-
-          cat << 'EOF' > app/src/main/java/com/example/gateopener/MainActivity.kt
-          package com.example.gateopener
-
-          import android.Manifest
-          import android.annotation.SuppressLint
-          import android.content.Intent
-          import android.content.pm.PackageManager
-          import android.location.Location
-          import android.os.Build
-          import android.os.Bundle
-          import android.os.Looper
-          import android.widget.Toast
-          import androidx.activity.ComponentActivity
-          import androidx.activity.compose.rememberLauncherForActivityResult
-          import androidx.activity.compose.setContent
-          import androidx.activity.result.contract.ActivityResultContracts
-          import androidx.compose.foundation.layout.*
-          import androidx.compose.foundation.lazy.LazyColumn
-          import androidx.compose.foundation.lazy.items
-          import androidx.compose.foundation.shape.RoundedCornerShape
-          import androidx.compose.foundation.text.KeyboardOptions
-          import androidx.compose.material.icons.Icons
-          import androidx.compose.material.icons.filled.*
-          import androidx.compose.material3.*
-          import androidx.compose.runtime.*
-          import androidx.compose.ui.Alignment
-          import androidx.compose.ui.Modifier
-          import androidx.compose.ui.platform.LocalContext
-          import androidx.compose.ui.text.font.FontWeight
-          import androidx.compose.ui.text.input.KeyboardType
-          import androidx.compose.ui.unit.dp
-          import androidx.core.content.ContextCompat
-          import com.google.android.gms.location.*
-
-          class MainActivity : ComponentActivity() {
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
-                  setContent {
-                      MaterialTheme(colorScheme = darkColorScheme()) {
-                          Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                              GateOpenerApp()
-                          }
-                      }
-                  }
-              }
-          }
-
-          @OptIn(ExperimentalMaterial3Api::class)
-          @Composable
-          fun GateOpenerApp() {
-              val context = LocalContext.current
-              var gates by remember { mutableStateOf(GateStorage.getGates(context)) }
-              var isAutoMode by remember { mutableStateOf(GateStorage.isServiceActive(context)) }
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: "GateOpener APK #${{ github.run_number }}"
+          files: GateOpener.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
