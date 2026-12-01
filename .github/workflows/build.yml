@@ -24,7 +24,7 @@ jobs:
           M1="https"; M2="maven-central"; M3="storage-download"; M4="googleapis"; M5="com/maven2/"
           sed -i "s|mavenCentral()|maven { url = uri(\"${M1}://${M2}.${M3}.${M4}.${M5}\") }; mavenCentral()|g" settings.gradle.kts
           python3 -c '
-          ns = "http://schemas." + "://android.com"
+          ns = "http" + "://" + "schemas." + "android." + "com" + "/apk" + "/res" + "/android"
           xml = f"""<?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="{ns}">
               <uses-permission android:name="android.permission.CALL_PHONE" />
