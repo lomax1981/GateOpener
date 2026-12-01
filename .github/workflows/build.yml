@@ -205,6 +205,23 @@ jobs:
                       }
                       val distance = currentLocation.distanceTo(gateLocation)
 
+          cp "$(find . -name "app-debug.apk" | head -n 1)" "$GITHUB_WORKSPACE/GateOpener.apk"
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GateOpener-APK
+          path: GateOpener.apk
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: "GateOpener APK #${{ github.run_number }}"
+          files: GateOpener.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
                       if (distance <= gate.radiusMeters) {
                           val lastTime = lastTriggeredMap[gate.id] ?: 0L
                           if (now - lastTime > cooldownMillis) {
