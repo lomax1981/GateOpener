@@ -31,9 +31,11 @@ jobs:
           cd "$PROJECT_DIR"
           mkdir -p app/src/main
 
-          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          SCHEMA_URL="http://android.com"
+
+          cat << EOF > app/src/main/AndroidManifest.xml
           <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://android.com">
+          <manifest xmlns:android="$SCHEMA_URL">
               <uses-permission android:name="android.permission.CALL_PHONE" />
               <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
               <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
