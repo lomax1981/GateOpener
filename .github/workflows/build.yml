@@ -232,3 +232,11 @@ jobs:
               val context = LocalContext.current
               var gates by remember { mutableStateOf(GateStorage.getGates(context)) }
               var isAutoMode by remember { mutableStateOf(GateStorage.isServiceActive(context)) }
+      - name: Create Release with APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: "Шлагбаум APK (сборка #${{ github.run_number }})"
+          files: "**/app-debug.apk"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
