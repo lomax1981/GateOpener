@@ -1,80 +1,59 @@
 package com.example.gateopener
 
 import android.Manifest
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
-import android.app.Service
+import android.app.*
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Location
-import android.os.Build
-import android.os.IBinder
-import android.os.Looper
+import android.os.*
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.google.android.gms.location.*
 
 class LocationService : Service() {
-
-    private lateinit var fusedLocationClient: FusedLocationProviderClient
-    private lateinit var locationCallback: LocationCallback
-    private val lastTriggeredMap = mutableMapOf<String, Long>()
-    private val cooldownMillis = 3 * 60 * 1000L
+    private lateinit var client: FusedLocationProviderClient
+    private lateinit var cb: LocationCallback
+    private val lastMap = mutableMapOf<String, Long>()
 
     override fun onCreate() {
         super.onCreate()
-        fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
-        createNotificationChannel()
-
-        locationCallback = object : LocationCallback() {
-            override fun onLocationResult(result: LocationResult) {
-                val location = result.lastLocation ?: return
-                checkGates(location)
-            }
+        client = LocationServices.getFusedLocationProviderClient(this)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            getSystemService(NotificationManager::class.java).createNotificationChannel(
+                NotificationChannel("gate_ch", "GPS шлагбаумов", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+        cb = object : LocationCallback() {
+            override fun onLocationResult(r: LocationResult) { r.lastLocation?.let { checkGates(it) } }
         }
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val pendingIntent = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val notification = NotificationCompat.Builder(this, "gate_channel")
+    override fun onStartCommand(i: Intent?, f: Int, id: Int): Int {
+        val pi = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val n = NotificationCompat.Builder(this, "gate_ch")
             .setContentTitle("Автооткрытие шлагбаума активно")
-            .setContentText("Отслеживание приближения к въездам...")
+            .setContentText("Слежение по GPS...")
             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
-            .setContentIntent(pendingIntent)
-            .setOngoing(true)
-            .build()
-
-        startForeground(101, notification)
-        startLocationUpdates()
+            .setContentIntent(pi).setOngoing(true).build()
+        startForeground(101, n)
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+            client.requestLocationUpdates(LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 3000L).setMinUpdateIntervalMillis(2000L).build(), cb, Looper.getMainLooper())
+        } else stopSelf()
         return START_STICKY
     }
 
-    private fun startLocationUpdates() {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-            stopSelf()
-            return
+    private fun checkGates(loc: Location) {
+        val now = System.currentTimeMillis()
+        for (g in GateStorage.getGates(this)) {
+            if (!g.autoOpenEnabled) continue
+            val dist = loc.distanceTo(Location("").apply { latitude = g.lat; longitude = g.lon })
+            if (dist <= g.radiusMeters && now - (lastMap[g.id] ?: 0L) > 180000L) {
+                lastMap[g.id] = now
+                CallHelper.makeCall(this, g.phone)
+            }
         }
-
-        val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 3000L)
-            .setMinUpdateIntervalMillis(2000L)
-            .build()
-
-        fusedLocationClient.requestLocationUpdates(request, locationCallback, Looper.getMainLooper())
     }
 
-    private fun checkGates(currentLocation: Location) {
-        val gates = GateStorage.getGates(this)
-        val now = System.currentTimeMillis()
-
-        for (gate in gates) {
-            if (!gate.autoOpenEnabled) continue
-
-            val gateLocation = Location("").apply {
-                latitude = gate.lat
-                longitude = gate.lon
-            }
+    override fun onDestroy() { client.removeLocationUpdates(cb); super.onDestroy() }
+    override fun onBind(i: Intent?): IBinder? = null
+}
