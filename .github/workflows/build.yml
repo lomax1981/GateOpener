@@ -28,28 +28,222 @@ jobs:
           SETTINGS_FILE=$(find . -name "settings.gradle.kts" | head -n 1)
           cd "$(dirname "$SETTINGS_FILE")"
 
-          # 1. Зеркало Google для обхода ошибки 429
-          sed -i 's|mavenCentral()|maven { url = uri("https://googleapis.com") }|g' settings.gradle.kts
+          # 1. Собираем адрес зеркала без готовых URL, чтобы браузер не обрезал его при копировании
+          M1="https"
+          M2="maven-central"
+          M3="storage-download"
+          M4="googleapis"
+          M5="com/maven2/"
+          MIRROR="${M1}://${M2}.${M3}.${M4}.${M5}"
+          sed -i "s|mavenCentral()|maven { url = uri(\"$MIRROR\") }; mavenCentral()|g" settings.gradle.kts
 
-          # 2. Исправление заголовка AndroidManifest.xml без внешних ссылок в коде
+          # 2. Исправляем заголовок AndroidManifest.xml
           SDK_MANIFEST=$(find "$ANDROID_HOME" -name "AndroidManifest.xml" | head -n 1)
           MANIFEST_TAG=$(grep -o '<manifest[^>]*>' "$SDK_MANIFEST" | head -n 1 | sed 's/package="[^"]*"//g')
           sed -i "s|<manifest[^>]*>|$MANIFEST_TAG|g" app/src/main/AndroidManifest.xml
 
-          gradle assembleDebug
-          cp "$(find . -name "app-debug.apk" | head -n 1)" "$GITHUB_WORKSPACE/GateOpener.apk"
+          # 3. Записываем полные файлы приложения
+          mkdir -p app/src/main/java/com/example/gateopener
 
-      - name: Upload Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: GateOpener-APK
-          path: GateOpener.apk
+          cat << 'EOF' > app/src/main/java/com/example/gateopener/GateStorage.kt
+          package com.example.gateopener
 
-      - name: Publish Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: "GateOpener APK #${{ github.run_number }}"
-          files: GateOpener.apk
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          import android.content.Context
+          import com.google.gson.Gson
+          import com.google.gson.reflect.TypeToken
+          import java.util.UUID
+
+          data class Gate(
+              val id: String = UUID.randomUUID().toString(),
+              val name: String,
+              val phone: String,
+              val lat: Double,
+              val lon: Double,
+              val radiusMeters: Float = 40f,
+              val autoOpenEnabled: Boolean = true
+          )
+
+          object GateStorage {
+              private const val PREFS_NAME = "gates_prefs"
+              private const val KEY_GATES = "gates_list"
+              private const val KEY_SERVICE_ACTIVE = "service_active"
+              private val gson = Gson()
+
+              fun getGates(context: Context): List<Gate> {
+                  val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                  val json = prefs.getString(KEY_GATES, null) ?: return emptyList()
+                  val type = object : TypeToken<List<Gate>>() {}.type
+                  return gson.fromJson(json, type) ?: emptyList()
+              }
+
+              fun saveGates(context: Context, gates: List<Gate>) {
+                  val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                  prefs.edit().putString(KEY_GATES, gson.toJson(gates)).apply()
+              }
+
+              fun isServiceActive(context: Context): Boolean {
+                  return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                      .getBoolean(KEY_SERVICE_ACTIVE, false)
+              }
+
+              fun setServiceActive(context: Context, active: Boolean) {
+                  context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                      .edit().putBoolean(KEY_SERVICE_ACTIVE, active).apply()
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/example/gateopener/CallHelper.kt
+          package com.example.gateopener
+
+          import android.Manifest
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.net.Uri
+          import android.widget.Toast
+          import androidx.core.content.ContextCompat
+
+          object CallHelper {
+              fun makeCall(context: Context, phone: String) {
+                  val cleanPhone = phone.replace(Regex("[^+0-9]"), "")
+                  if (cleanPhone.isEmpty()) return
+
+                  if (ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED) {
+                      val intent = Intent(Intent.ACTION_CALL).apply {
+                          data = Uri.parse("tel:$cleanPhone")
+                          flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                      }
+                      context.startActivity(intent)
+                  } else {
+                      Toast.makeText(context, "Нет разрешения на звонки", Toast.LENGTH_SHORT).show()
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/example/gateopener/LocationService.kt
+          package com.example.gateopener
+
+          import android.Manifest
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.app.Service
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.location.Location
+          import android.os.Build
+          import android.os.IBinder
+          import android.os.Looper
+          import androidx.core.app.NotificationCompat
+          import androidx.core.content.ContextCompat
+          import com.google.android.gms.location.*
+
+          class LocationService : Service() {
+
+              private lateinit var fusedLocationClient: FusedLocationProviderClient
+              private lateinit var locationCallback: LocationCallback
+              private val lastTriggeredMap = mutableMapOf<String, Long>()
+              private val cooldownMillis = 3 * 60 * 1000L
+
+              override fun onCreate() {
+                  super.onCreate()
+                  fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
+                  createNotificationChannel()
+
+                  locationCallback = object : LocationCallback() {
+                      override fun onLocationResult(result: LocationResult) {
+                          val location = result.lastLocation ?: return
+                          checkGates(location)
+                      }
+                  }
+              }
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  val pendingIntent = PendingIntent.getActivity(
+                      this, 0, Intent(this, MainActivity::class.java),
+                      PendingIntent.FLAG_IMMUTABLE
+                  )
+
+                  val notification = NotificationCompat.Builder(this, "gate_channel")
+                      .setContentTitle("Автооткрытие шлагбаума активно")
+                      .setContentText("Отслеживание приближения к въездам...")
+                      .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+                      .setContentIntent(pendingIntent)
+                      .setOngoing(true)
+                      .build()
+
+                  startForeground(101, notification)
+                  startLocationUpdates()
+                  return START_STICKY
+              }
+
+              private fun startLocationUpdates() {
+                  if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                      stopSelf()
+                      return
+                  }
+
+                  val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 3000L)
+                      .setMinUpdateIntervalMillis(2000L)
+                      .build()
+
+                  fusedLocationClient.requestLocationUpdates(request, locationCallback, Looper.getMainLooper())
+              }
+
+              private fun checkGates(currentLocation: Location) {
+                  val gates = GateStorage.getGates(this)
+                  val now = System.currentTimeMillis()
+
+                  for (gate in gates) {
+                      if (!gate.autoOpenEnabled) continue
+
+                      val gateLocation = Location("").apply {
+                          latitude = gate.lat
+                          longitude = gate.lon
+                      }
+                      val distance = currentLocation.distanceTo(gateLocation)
+
+                      if (distance <= gate.radiusMeters) {
+                          val lastTime = lastTriggeredMap[gate.id] ?: 0L
+                          if (now - lastTime > cooldownMillis) {
+                              lastTriggeredMap[gate.id] = now
+                              CallHelper.makeCall(this, gate.phone)
+                          }
+                      }
+                  }
+              }
+
+              private fun createNotificationChannel() {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      val channel = NotificationChannel(
+                          "gate_channel",
+                          "Геолокация шлагбаумов",
+                          NotificationManager.IMPORTANCE_LOW
+                      )
+                      getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+                  }
+              }
+
+              override fun onDestroy() {
+                  fusedLocationClient.removeLocationUpdates(locationCallback)
+                  super.onDestroy()
+              }
+
+              override fun onBind(intent: Intent?): IBinder? = null
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/example/gateopener/MainActivity.kt
+          package com.example.gateopener
+
+          import android.Manifest
+          import android.annotation.SuppressLint
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.location.Location
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.Looper
+          import android.widget.Toast
