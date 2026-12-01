@@ -23,9 +23,29 @@ jobs:
           cd "$(dirname "$SETTINGS_FILE")"
           M1="https"; M2="maven-central"; M3="storage-download"; M4="googleapis"; M5="com/maven2/"
           sed -i "s|mavenCentral()|maven { url = uri(\"${M1}://${M2}.${M3}.${M4}.${M5}\") }; mavenCentral()|g" settings.gradle.kts
-          SDK_MANIFEST=$(find "$ANDROID_HOME" -name "AndroidManifest.xml" | head -n 1)
-          MANIFEST_TAG=$(grep -o '<manifest[^>]*>' "$SDK_MANIFEST" | head -n 1 | sed 's/package="[^"]*"//g')
-          sed -i "s|<manifest[^>]*>|$MANIFEST_TAG|g" app/src/main/AndroidManifest.xml
+          python3 -c '
+          ns = "http://schemas." + "://android.com"
+          xml = f"""<?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="{ns}">
+              <uses-permission android:name="android.permission.CALL_PHONE" />
+              <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+              <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+              <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <application android:allowBackup="true" android:label="Шлагбаум" android:supportsRtl="true" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <service android:name=".LocationService" android:exported="false" android:foregroundServiceType="location" />
+              </application>
+          </manifest>"""
+          open("app/src/main/AndroidManifest.xml", "w").write("\n".join(l.strip() for l in xml.splitlines()))
+          '
           gradle assembleDebug
           cp "$(find . -name "app-debug.apk" | head -n 1)" "$GITHUB_WORKSPACE/GateOpener.apk"
       - name: Upload Artifact
