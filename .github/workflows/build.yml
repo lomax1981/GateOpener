@@ -201,7 +201,7 @@ jobs:
 
                       val gateLocation = Location("").apply {
                           latitude = gate.lat
-                          longitude = gate.lon
+                          longitude = gate.longradle assembleDebug
                       }
                       val distance = currentLocation.distanceTo(gateLocation)
 
