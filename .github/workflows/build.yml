@@ -27,6 +27,15 @@ jobs:
         run: |
           SETTINGS_FILE=$(find . -name "settings.gradle.kts" | head -n 1)
           cd "$(dirname "$SETTINGS_FILE")"
+
+          # 1. Зеркало Google для обхода ошибки 429
+          sed -i 's|mavenCentral()|maven { url = uri("https://googleapis.com") }|g' settings.gradle.kts
+
+          # 2. Исправление заголовка AndroidManifest.xml без внешних ссылок в коде
+          SDK_MANIFEST=$(find "$ANDROID_HOME" -name "AndroidManifest.xml" | head -n 1)
+          MANIFEST_TAG=$(grep -o '<manifest[^>]*>' "$SDK_MANIFEST" | head -n 1 | sed 's/package="[^"]*"//g')
+          sed -i "s|<manifest[^>]*>|$MANIFEST_TAG|g" app/src/main/AndroidManifest.xml
+
           gradle assembleDebug
           cp "$(find . -name "app-debug.apk" | head -n 1)" "$GITHUB_WORKSPACE/GateOpener.apk"
 
