@@ -1,6 +1,7 @@
 package com.example.gateopener
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.location.Location
 import android.net.Uri
@@ -41,26 +42,51 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@SuppressLint("BatteryLife")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GateApp() {
     val ctx = LocalContext.current
     var gates by remember { mutableStateOf(GateStorage.getGates(ctx)) }
     var auto by remember { mutableStateOf(GateStorage.isServiceActive(ctx)) }
-    var dialog by remember { mutableStateOf(false) }
+    var showAdd by remember { mutableStateOf(false) }
+    var editingGate by remember { mutableStateOf<Gate?>(null) }
     var curLoc by remember { mutableStateOf<Location?>(null) }
-    var canOverlay by remember { mutableStateOf(Settings.canDrawOverlays(ctx)) }
-    var hasBgGps by remember { mutableStateOf(Build.VERSION.SDK_INT < 29 || ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == 0) }
+
+    fun checkAllGranted(): Boolean {
+        val callOk = ContextCompat.checkSelfPermission(ctx, Manifest.permission.CALL_PHONE) == 0
+        val fineOk = ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == 0
+        val bgOk = Build.VERSION.SDK_INT < 29 || ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == 0
+        val overlayOk = Settings.canDrawOverlays(ctx)
+        val pm = ctx.getSystemService(PowerManager::class.java)
+        val batOk = pm.isIgnoringBatteryOptimizations(ctx.packageName)
+        return callOk && fineOk && bgOk && overlayOk && batOk
+    }
+
+    var allOk by remember { mutableStateOf(checkAllGranted()) }
+    val bgLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allOk = checkAllGranted() }
+    val baseLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        if (Build.VERSION.SDK_INT >= 29 && ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_BACKGROUND_LOCATION) != 0) {
+            bgLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        }
+        allOk = checkAllGranted()
+    }
+
+    fun requestNextMissingPermission() {
+        val base = mutableListOf(Manifest.permission.CALL_PHONE, Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+        if (Build.VERSION.SDK_INT >= 33) base.add(Manifest.permission.POST_NOTIFICATIONS)
+        if (base.any { ContextCompat.checkSelfPermission(ctx, it) != 0 }) { baseLauncher.launch(base.toTypedArray()); return }
+        if (Build.VERSION.SDK_INT >= 29 && ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_BACKGROUND_LOCATION) != 0) { bgLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION); return }
+        if (!Settings.canDrawOverlays(ctx)) { ctx.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}"))); return }
+        val pm = ctx.getSystemService(PowerManager::class.java)
+        if (!pm.isIgnoringBatteryOptimizations(ctx.packageName)) { ctx.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}"))); return }
+        allOk = true
+    }
+
     val owner = LocalLifecycleOwner.current
     DisposableEffect(owner) {
-        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) { canOverlay = Settings.canDrawOverlays(ctx); hasBgGps = Build.VERSION.SDK_INT < 29 || ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == 0 } }
+        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) allOk = checkAllGranted() }
         owner.lifecycle.addObserver(obs); onDispose { owner.lifecycle.removeObserver(obs) }
-    }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {}
-    LaunchedEffect(Unit) {
-        val p = mutableListOf(Manifest.permission.CALL_PHONE, Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
-        if (Build.VERSION.SDK_INT >= 33) p.add(Manifest.permission.POST_NOTIFICATIONS)
-        launcher.launch(p.toTypedArray())
     }
     DisposableEffect(Unit) {
         val cl = LocationServices.getFusedLocationProviderClient(ctx)
@@ -68,18 +94,15 @@ fun GateApp() {
         if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == 0) cl.requestLocationUpdates(LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 2000L).build(), cb, Looper.getMainLooper())
         onDispose { cl.removeLocationUpdates(cb) }
     }
+
     Scaffold(
         topBar = { CenterAlignedTopAppBar(title = { Text("Шлагбаум", fontWeight = FontWeight.Bold) }) },
-        floatingActionButton = { ExtendedFloatingActionButton(onClick = { dialog = true }, icon = { Icon(Icons.Rounded.AddLocationAlt, null) }, text = { Text("Добавить") }) }
+        floatingActionButton = { ExtendedFloatingActionButton(onClick = { showAdd = true }, icon = { Icon(Icons.Rounded.AddLocationAlt, null) }, text = { Text("Добавить") }) }
     ) { pad ->
         Column(Modifier.padding(pad).padding(horizontal = 16.dp).fillMaxSize()) {
-            if (!canOverlay || !hasBgGps) {
-                Card(Modifier.fillMaxWidth().padding(bottom = 10.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
-                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Права для работы при выкл. экране:", fontWeight = FontWeight.Bold)
-                        if (!canOverlay) FilledTonalButton(onClick = { ctx.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}"))) }, modifier = Modifier.fillMaxWidth()) { Text("1. Поверх других окон") }
-                        if (!hasBgGps) FilledTonalButton(onClick = { ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}"))) }, modifier = Modifier.fillMaxWidth()) { Text("2. Геопозиция -> Всегда") }
-                    }
+            if (!allOk) {
+                Button(onClick = { requestNextMissingPermission() }, modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp), colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) {
+                    Icon(Icons.Rounded.Security, null); Spacer(Modifier.width(8.dp)); Text("Выдать все нужные права")
                 }
             }
             ElevatedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), colors = CardDefaults.elevatedCardColors(containerColor = if (auto) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant)) {
@@ -96,6 +119,7 @@ fun GateApp() {
                         Column(Modifier.padding(14.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) { Text(g.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold); Text("${g.phone} • ${if (dist != null) "$dist м" else "GPS..."}", color = MaterialTheme.colorScheme.primary) }
+                                IconButton(onClick = { editingGate = g }) { Icon(Icons.Rounded.Edit, null) }
                                 IconButton(onClick = { gates = gates.filterNot { it.id == g.id }; GateStorage.saveGates(ctx, gates) }) { Icon(Icons.Rounded.DeleteOutline, null, tint = MaterialTheme.colorScheme.error) }
                             }
                             Text("Зона: ${g.radiusMeters.toInt()} м • Задержка: ${g.delaySeconds} с", style = MaterialTheme.typography.bodySmall)
@@ -109,5 +133,6 @@ fun GateApp() {
             }
         }
     }
-    if (dialog) AddDialog(curLoc, { dialog = false }) { ng -> gates = gates + ng; GateStorage.saveGates(ctx, gates); dialog = false }
+    if (showAdd) AddDialog(curLoc, null, { showAdd = false }) { ng -> gates = gates + ng; GateStorage.saveGates(ctx, gates); showAdd = false }
+    editingGate?.let { eg -> AddDialog(curLoc, eg, { editingGate = null }) { ug -> gates = gates.map { if (it.id == ug.id) ug else it }; GateStorage.saveGates(ctx, gates); editingGate = null } }
 }
