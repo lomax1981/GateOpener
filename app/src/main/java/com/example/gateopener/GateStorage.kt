@@ -12,34 +12,25 @@ data class Gate(
     val lat: Double,
     val lon: Double,
     val radiusMeters: Float = 40f,
+    val delaySeconds: Int = 3,
     val autoOpenEnabled: Boolean = true
 )
 
 object GateStorage {
-    private const val PREFS_NAME = "gates_prefs"
-    private const val KEY_GATES = "gates_list"
-    private const val KEY_SERVICE_ACTIVE = "service_active"
+    private const val PREFS = "gates_prefs"
     private val gson = Gson()
 
-    fun getGates(context: Context): List<Gate> {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val json = prefs.getString(KEY_GATES, null) ?: return emptyList()
-        val type = object : TypeToken<List<Gate>>() {}.type
-        return gson.fromJson(json, type) ?: emptyList()
+    fun getGates(c: Context): List<Gate> {
+        val json = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("gates_list", null) ?: return emptyList()
+        return gson.fromJson(json, object : TypeToken<List<Gate>>() {}.type) ?: emptyList()
     }
 
-    fun saveGates(context: Context, gates: List<Gate>) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putString(KEY_GATES, gson.toJson(gates)).apply()
-    }
+    fun saveGates(c: Context, g: List<Gate>) =
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("gates_list", gson.toJson(g)).apply()
 
-    fun isServiceActive(context: Context): Boolean {
-        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getBoolean(KEY_SERVICE_ACTIVE, false)
-    }
+    fun isServiceActive(c: Context) =
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("service_active", false)
 
-    fun setServiceActive(context: Context, active: Boolean) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit().putBoolean(KEY_SERVICE_ACTIVE, active).apply()
-    }
+    fun setServiceActive(c: Context, a: Boolean) =
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("service_active", a).apply()
 }
