@@ -1,13 +1,11 @@
 package com.example.gateopener
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.content.Intent
 import android.location.Location
 import android.net.Uri
 import android.os.*
 import android.provider.Settings
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -17,7 +15,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -27,7 +24,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -115,21 +111,3 @@ fun GateApp() {
     }
     if (dialog) AddDialog(curLoc, { dialog = false }) { ng -> gates = gates + ng; GateStorage.saveGates(ctx, gates); dialog = false }
 }
-
-@SuppressLint("MissingPermission")
-@Composable
-fun AddDialog(curLoc: Location?, onDismiss: () -> Unit, onSave: (Gate) -> Unit) {
-    val ctx = LocalContext.current
-    var name by remember { mutableStateOf("") }; var phone by remember { mutableStateOf("") }
-    var lat by remember { mutableStateOf(curLoc?.latitude?.toString() ?: "") }; var lon by remember { mutableStateOf(curLoc?.longitude?.toString() ?: "") }
-    var rad by remember { mutableStateOf("40") }; var delay by remember { mutableStateOf("3") }
-    AlertDialog(
-        onDismissRequest = onDismiss, title = { Text("Новый шлагбаум") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(name, { name = it }, label = { Text("Название") }, singleLine = true)
-                OutlinedTextField(phone, { phone = it }, label = { Text("Телефон (+7...)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), singleLine = true)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(rad, { rad = it }, label = { Text("Радиус (м)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f), singleLine = true)
-                    OutlinedTextField(delay, { delay = it }, label = { Text("Задержка (с)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f), singleLine = true)
-                }
