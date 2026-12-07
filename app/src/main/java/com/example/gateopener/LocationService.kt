@@ -7,8 +7,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.location.Location
-import android.location.LocationListener
-import android.location.LocationManager
 import android.os.*
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -17,22 +15,15 @@ import com.google.android.gms.location.*
 class LocationService : Service() {
     private lateinit var fusedClient: FusedLocationProviderClient
     private lateinit var fusedCallback: LocationCallback
-    private lateinit var locationManager: LocationManager
-    private var wakeLock: PowerManager.WakeLock? = null
+    private var currentMode = -1 // 0 = далеко (эконом), 1 = средне, 2 = рядом (высокая точность)
 
     private val enteredZoneTime = mutableMapOf<String, Long>()
     private val triggeredInVisit = mutableMapOf<String, Boolean>()
     private val lastCallTime = mutableMapOf<String, Long>()
 
-    private val gpsListener = LocationListener { loc -> checkGates(loc) }
-
     override fun onCreate() {
         super.onCreate()
         fusedClient = LocationServices.getFusedLocationProviderClient(this)
-        locationManager = getSystemService(LOCATION_SERVICE) as LocationManager
-        val pm = getSystemService(POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GateOpener::BgGps").apply { acquire() }
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel("gate_ch", "Фоновый GPS шлагбаумов", NotificationManager.IMPORTANCE_LOW)
@@ -43,26 +34,38 @@ class LocationService : Service() {
         }
     }
 
-    @SuppressLint("MissingPermission")
     override fun onStartCommand(i: Intent?, f: Int, id: Int): Int {
-        val n = buildNotification("Отслеживание в фоне активно")
+        val n = buildNotification("Энергосберегающий режим активен")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(101, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
         } else {
             startForeground(101, n)
         }
-
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
-            val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 2000L)
-                .setMinUpdateIntervalMillis(1000L)
-                .setWaitForAccurateLocation(false)
-                .build()
-            fusedClient.requestLocationUpdates(req, fusedCallback, Looper.getMainLooper())
-            if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 2000L, 1f, gpsListener, Looper.getMainLooper())
-            }
+            applyPowerMode(0)
         } else stopSelf()
         return START_STICKY
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun applyPowerMode(newMode: Int) {
+        if (currentMode == newMode) return
+        currentMode = newMode
+        fusedClient.removeLocationUpdates(fusedCallback)
+
+        val req = when (newMode) {
+            2 -> LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 2000L)
+                .setMinUpdateIntervalMillis(1500L)
+                .setWaitForAccurateLocation(false)
+                .build()
+            1 -> LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 10000L)
+                .setMinUpdateDistanceMeters(15f)
+                .build()
+            else -> LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 45000L)
+                .setMinUpdateDistanceMeters(100f)
+                .build()
+        }
+        fusedClient.requestLocationUpdates(req, fusedCallback, Looper.getMainLooper())
     }
 
     private fun buildNotification(text: String): Notification {
@@ -71,18 +74,18 @@ class LocationService : Service() {
             .setContentTitle("Шлагбаум: Авто-GPS")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
-            .setContentIntent(pi)
-            .setOngoing(true)
-            .build()
+            .setContentIntent(pi).setOngoing(true).build()
     }
 
     private fun checkGates(loc: Location) {
         val now = System.currentTimeMillis()
         val nm = getSystemService(NotificationManager::class.java)
+        var minDistance = Float.MAX_VALUE
 
         for (g in GateStorage.getGates(this)) {
             if (!g.autoOpenEnabled) continue
             val dist = loc.distanceTo(Location("").apply { latitude = g.lat; longitude = g.lon })
+            if (dist < minDistance) minDistance = dist
 
             if (dist <= g.radiusMeters) {
                 val enterTime = enteredZoneTime.getOrPut(g.id) { now }
@@ -105,16 +108,21 @@ class LocationService : Service() {
                 if (enteredZoneTime.containsKey(g.id)) {
                     enteredZoneTime.remove(g.id)
                     triggeredInVisit[g.id] = false
-                    nm.notify(101, buildNotification("Отслеживание в фоне активно"))
                 }
             }
         }
+
+        // Автоматическое переключение режима энергопотребления в зависимости от дистанции
+        val targetMode = when {
+            minDistance <= 300f -> 2
+            minDistance <= 1500f -> 1
+            else -> 0
+        }
+        applyPowerMode(targetMode)
     }
 
     override fun onDestroy() {
         fusedClient.removeLocationUpdates(fusedCallback)
-        locationManager.removeUpdates(gpsListener)
-        if (wakeLock?.isHeld == true) wakeLock?.release()
         super.onDestroy()
     }
 
