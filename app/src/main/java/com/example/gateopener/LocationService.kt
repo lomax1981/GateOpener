@@ -12,14 +12,16 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.location.Geofence
 import android.location.Location
+import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.google.android.gms.location.FusedLocationProviderClient
-import com.google.android.gms.location.GeofenceClient
+import com.google.android.gms.location.Geofence
 import com.google.android.gms.location.GeofencingRequest
+import com.google.android.gms.location.Granularity
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
@@ -91,7 +93,6 @@ class LocationService : Service() {
 
     override fun onDestroy() {
         fusedClient.removeLocationUpdates(fusedCallback)
-        @SuppressLint("MissingPermission")
         geofenceClient.removeGeofences()
         super.onDestroy()
     }
@@ -101,16 +102,11 @@ class LocationService : Service() {
     @SuppressLint("MissingPermission")
     private fun registerGeofences() {
         val gates = GateStorage.getGates(this).filter { it.autoOpenEnabled }
-        val pendingIntent = PendingIntent.getService(
-            this, 0,
-            Intent(this, GeofenceTransitionsIntentService::class.java),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
         if (gates.isEmpty()) {
-            @SuppressLint("MissingPermission")
             geofenceClient.removeGeofences()
             return
         }
+
         val geofences = gates.map { g ->
             Geofence.Builder()
                 .setRequestId(g.id)
@@ -119,7 +115,20 @@ class LocationService : Service() {
                 .setExpirationDuration(Geofence.NEVER_EXPIRE)
                 .build()
         }
-        geofenceClient.addGeofences(geofences, pendingIntent)
+
+        val request = GeofencingRequest.Builder()
+            .setInitialTrigger(GeofencingRequest.INITIAL_TRIGGER_ENTER)
+            .addGeofences(geofences)
+            .build()
+
+        val pendingIntent = PendingIntent.getService(
+            this, 0,
+            Intent(this, GeofenceTransitionsIntentService::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        @SuppressLint("MissingPermission")
+        geofenceClient.addGeofences(request, pendingIntent)
     }
 
     @SuppressLint("MissingPermission")
