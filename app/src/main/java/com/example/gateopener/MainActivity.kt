@@ -84,7 +84,6 @@ fun GateApp() {
         owner.lifecycle.addObserver(obs); onDispose { owner.lifecycle.removeObserver(obs) }
     }
     // Локация только пока экран открыт, низкой частоты (исправлен баг: запросы больше не крутятся в фоне)
-    @SuppressLint("MissingPermission")
     DisposableEffect(owner) {
         val cl = LocationServices.getFusedLocationProviderClient(ctx)
         val cb = object : LocationCallback() { override fun onLocationResult(r: LocationResult) { curLoc = r.lastLocation } }
