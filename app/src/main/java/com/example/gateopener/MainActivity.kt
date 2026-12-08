@@ -82,11 +82,32 @@ fun GateApp() {
         val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) allOk = checkOk() }
         owner.lifecycle.addObserver(obs); onDispose { owner.lifecycle.removeObserver(obs) }
     }
-    DisposableEffect(Unit) {
+    // Локация только пока экран открыт, низкой частоты (исправлен баг: запросы больше не крутятся в фоне)
+    @SuppressLint("MissingPermission")
+    DisposableEffect(owner) {
         val cl = LocationServices.getFusedLocationProviderClient(ctx)
         val cb = object : LocationCallback() { override fun onLocationResult(r: LocationResult) { curLoc = r.lastLocation } }
-        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == 0) cl.requestLocationUpdates(LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 2000L).build(), cb, Looper.getMainLooper())
-        onDispose { cl.removeLocationUpdates(cb) }
+        val req = LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 15000L).build()
+        val observer = object : LifecycleEventObserver {
+            override fun onStateChanged(source: LifecycleOwner, event: Lifecycle.Event) {
+                when (event) {
+                    Lifecycle.Event.ON_RESUME ->
+                        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == 0)
+                            cl.requestLocationUpdates(req, cb, Looper.getMainLooper())
+                    Lifecycle.Event.ON_PAUSE -> cl.removeLocationUpdates(cb)
+                    else -> {}
+                }
+            }
+        }
+        if (owner.lifecycle.currentState != Lifecycle.State.RESUMED) {
+            owner.lifecycle.addObserver(observer)
+        } else if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == 0) {
+            cl.requestLocationUpdates(req, cb, Looper.getMainLooper())
+        }
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            cl.removeLocationUpdates(cb)
+        }
     }
 
     Scaffold(
