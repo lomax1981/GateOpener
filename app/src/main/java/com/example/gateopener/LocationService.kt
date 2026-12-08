@@ -128,6 +128,7 @@ class LocationService : Service() {
         val now = System.currentTimeMillis()
         val nm = getSystemService(NotificationManager::class.java)
         var newZone: String? = null
+        val prevZone = currentZone
 
         for (g in GateStorage.getGates(this)) {
             if (!g.autoOpenEnabled) continue
@@ -147,10 +148,10 @@ class LocationService : Service() {
                 nm.notify(101, buildNotification("${g.name}: в зоне — звонок через ${g.delaySeconds} с"))
             }
             // Выход из предыдущей зоны
-            else if (currentZone != null && dist > GateStorage.getGates(this).firstOrNull { it.id == currentZone }?.radiusMeters?.plus(20f) ?: Float.MAX_VALUE) {
-                enteredZoneTime.remove(currentZone)
-                triggeredInVisit.remove(currentZone)
-                cancelCall(currentZone)
+            else if (prevZone != null && dist > GateStorage.getGates(this).firstOrNull { it.id == prevZone }?.radiusMeters?.plus(20f) ?: Float.MAX_VALUE) {
+                enteredZoneTime.remove(prevZone)
+                triggeredInVisit.remove(prevZone)
+                cancelCall(prevZone)
                 newZone = null
             }
         }
