@@ -17,10 +17,10 @@ class GeofenceTransitionsIntentService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val event = GeofencingEvent.fromIntent(intent)
         if (event != null && !event.hasError()) {
-            for (transition in event.geofenceTransitions) {
-                val gate = GateStorage.getGates(this).firstOrNull { it.id == transition.geofence.requestId }
+            for (geofenceTransition in event.geofenceTransitions) {
+                val gate = GateStorage.getGates(this).firstOrNull { it.id == geofenceTransition.geofence.requestId }
                 if (gate != null) {
-                    when (transition.geofenceTransition) {
+                    when (geofenceTransition.geofenceTransition) {
                         Geofence.GEOFENCE_TRANSITION_ENTER -> ZoneState.onZoneEnter(gate, this)
                         Geofence.GEOFENCE_TRANSITION_EXIT -> ZoneState.onZoneExit(gate)
                         else -> {}
