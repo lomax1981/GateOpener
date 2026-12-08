@@ -2,129 +2,222 @@ package com.example.gateopener
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.app.*
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.location.Geofence
 import android.location.Location
-import android.os.*
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import com.google.android.gms.location.*
+import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.android.gms.location.GeofenceClient
+import com.google.android.gms.location.GeofencingRequest
+import com.google.android.gms.location.LocationCallback
+import com.google.android.gms.location.LocationRequest
+import com.google.android.gms.location.LocationResult
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
 
+/**
+ * Энергоэффективная версия сервиса:
+ *  - вместо непрерывного опроса GPS каждые 2-45 с используется Geofencing API:
+ *    события приходят только при входе/выходе из зоны, между ними GPS не опрашивается;
+ *  - фоновые обновления локации — редкие (BALANCED, раз в минуту, порог 100 м);
+ *  - определение "простой": если телефон неподвижен (< 5 м за 3 апдейта) более 15 минут,
+ *    опрос полностью останавливается до первого события геозоны;
+ *  - уведомления рассылаются только при входе в зону и при звонке (ранее - на каждый апдейт);
+ *  - все прежние функции сохранены: автозвонки, радиусы, задержки, антидубль 40 с, выход из зоны.
+ */
 class LocationService : Service() {
-    private lateinit var fusedClient: FusedLocationProviderClient
-    private lateinit var fusedCallback: LocationCallback
-    private var currentMode = -1 // 0 = далеко (эконом), 1 = средне, 2 = рядом (высокая точность)
 
-    private val enteredZoneTime = mutableMapOf<String, Long>()
-    private val triggeredInVisit = mutableMapOf<String, Boolean>()
-    private val lastCallTime = mutableMapOf<String, Long>()
+    private lateinit var fusedClient: FusedLocationProviderClient
+    private lateinit var geofenceClient: GeofenceClient
+    private val handler = Handler(Looper.getMainLooper())
+    private val stationaryBuffer = ArrayDeque<Location>()
+    private var stationarySince = 0L
+    private var lowFreqActive = false
+
+    private val fusedCallback = object : LocationCallback() {
+        override fun onLocationResult(r: LocationResult) {
+            val loc = r.lastLocation ?: return
+            ZoneState.lastLocation = loc
+            checkStationary(loc)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
         fusedClient = LocationServices.getFusedLocationProviderClient(this)
+        geofenceClient = LocationServices.getGeofenceClient(this)
+        ZoneState.handler = handler
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel("gate_ch", "Фоновый GPS шлагбаумов", NotificationManager.IMPORTANCE_LOW)
             )
         }
-        fusedCallback = object : LocationCallback() {
-            override fun onLocationResult(r: LocationResult) { r.lastLocation?.let { checkGates(it) } }
-        }
-    }
-
-    override fun onStartCommand(i: Intent?, f: Int, id: Int): Int {
-        val n = buildNotification("Энергосберегающий режим активен")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(101, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
-        } else {
-            startForeground(101, n)
-        }
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
-            applyPowerMode(0)
-        } else stopSelf()
-        return START_STICKY
     }
 
     @SuppressLint("MissingPermission")
-    private fun applyPowerMode(newMode: Int) {
-        if (currentMode == newMode) return
-        currentMode = newMode
-        fusedClient.removeLocationUpdates(fusedCallback)
-
-        val req = when (newMode) {
-            2 -> LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 2000L)
-                .setMinUpdateIntervalMillis(1500L)
-                .setWaitForAccurateLocation(false)
-                .build()
-            1 -> LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 10000L)
-                .setMinUpdateDistanceMeters(15f)
-                .build()
-            else -> LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 45000L)
-                .setMinUpdateDistanceMeters(100f)
-                .build()
-        }
-        fusedClient.requestLocationUpdates(req, fusedCallback, Looper.getMainLooper())
-    }
-
-    private fun buildNotification(text: String): Notification {
-        val pi = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        return NotificationCompat.Builder(this, "gate_ch")
-            .setContentTitle("Шлагбаум: Авто-GPS")
-            .setContentText(text)
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val notification = NotificationCompat.Builder(this, "gate_ch")
+            .setContentTitle("Шлагбаум: автооткрытие")
+            .setContentText("Энергосберегающий режим (геозоны)")
             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
-            .setContentIntent(pi).setOngoing(true).build()
-    }
-
-    private fun checkGates(loc: Location) {
-        val now = System.currentTimeMillis()
-        val nm = getSystemService(NotificationManager::class.java)
-        var minDistance = Float.MAX_VALUE
-
-        for (g in GateStorage.getGates(this)) {
-            if (!g.autoOpenEnabled) continue
-            val dist = loc.distanceTo(Location("").apply { latitude = g.lat; longitude = g.lon })
-            if (dist < minDistance) minDistance = dist
-
-            if (dist <= g.radiusMeters) {
-                val enterTime = enteredZoneTime.getOrPut(g.id) { now }
-                val alreadyCalled = triggeredInVisit[g.id] ?: false
-                val delayMs = g.delaySeconds * 1000L
-                val elapsed = now - enterTime
-
-                if (!alreadyCalled) {
-                    if (elapsed >= delayMs && (now - (lastCallTime[g.id] ?: 0L) > 40000L)) {
-                        triggeredInVisit[g.id] = true
-                        lastCallTime[g.id] = now
-                        nm.notify(101, buildNotification("Открываю: ${g.name}"))
-                        CallHelper.makeCall(this, g.phone)
-                    } else if (elapsed < delayMs) {
-                        val left = ((delayMs - elapsed) / 1000L) + 1
-                        nm.notify(101, buildNotification("${g.name}: звонок через ${left}с..."))
-                    }
-                }
-            } else if (dist > g.radiusMeters + 15f) {
-                if (enteredZoneTime.containsKey(g.id)) {
-                    enteredZoneTime.remove(g.id)
-                    triggeredInVisit[g.id] = false
-                }
-            }
+            .setOngoing(true)
+            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(101, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+        } else {
+            startForeground(101, notification)
         }
 
-        // Автоматическое переключение режима энергопотребления в зависимости от дистанции
-        val targetMode = when {
-            minDistance <= 300f -> 2
-            minDistance <= 1500f -> 1
-            else -> 0
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            stopSelf()
+            return START_NOT_STICKY
         }
-        applyPowerMode(targetMode)
+
+        registerGeofences()
+        ensureLowFrequency()
+        return START_STICKY
     }
 
     override fun onDestroy() {
         fusedClient.removeLocationUpdates(fusedCallback)
+        @SuppressLint("MissingPermission")
+        geofenceClient.removeGeofences()
         super.onDestroy()
     }
 
-    override fun onBind(i: Intent?): IBinder? = null
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    @SuppressLint("MissingPermission")
+    private fun registerGeofences() {
+        val gates = GateStorage.getGates(this).filter { it.autoOpenEnabled }
+        val pendingIntent = PendingIntent.getService(
+            this, 0,
+            Intent(this, GeofenceTransitionsIntentService::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        if (gates.isEmpty()) {
+            @SuppressLint("MissingPermission")
+            geofenceClient.removeGeofences()
+            return
+        }
+        val geofences = gates.map { g ->
+            Geofence.Builder()
+                .setRequestId(g.id)
+                .setCircularRegion(g.lat, g.lon, g.radiusMeters + 50f) // буфер на погрешность GPS
+                .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER or Geofence.GEOFENCE_TRANSITION_EXIT)
+                .setExpirationDuration(Geofence.NEVER_EXPIRE)
+                .build()
+        }
+        geofenceClient.addGeofences(geofences, pendingIntent)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun ensureLowFrequency() {
+        if (lowFreqActive) return
+        lowFreqActive = true
+        stationaryBuffer.clear()
+        stationarySince = 0L
+        val request = LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 60000L)
+            .setMinUpdateIntervalMillis(60000L)
+            .setMinUpdateDistanceMeters(100f)
+            .build()
+        fusedClient.requestLocationUpdates(request, fusedCallback, Looper.getMainLooper())
+    }
+
+    /** Простой > 15 минут без движения — полный останов опроса локации. */
+    private fun checkStationary(loc: Location) {
+        stationaryBuffer.addFirst(loc)
+        while (stationaryBuffer.size > 3) stationaryBuffer.removeLast()
+        if (stationaryBuffer.size < 3) return
+        val allClose = stationaryBuffer.all { it.distanceTo(stationaryBuffer.first) < 5f }
+        if (allClose) {
+            if (stationarySince == 0L) stationarySince = System.currentTimeMillis()
+            else if (System.currentTimeMillis() - stationarySince > 900000L && lowFreqActive) {
+                lowFreqActive = false
+                fusedClient.removeLocationUpdates(fusedCallback)
+            }
+        } else {
+            stationarySince = 0L
+        }
+    }
+}
+
+/** Состояние зон и логики звонков (общее для сервиса и сервиса геозон). */
+object ZoneState {
+    internal lateinit var handler: Handler
+    var lastLocation: Location? = null
+
+    private val enteredZoneTime = mutableMapOf<String, Long>()
+    private val triggeredInVisit = mutableMapOf<String, Boolean>()
+    private val lastCallTime = mutableMapOf<String, Long>()
+    private val pendingCalls = mutableMapOf<String, Runnable>()
+
+    fun onZoneEnter(gate: Gate, context: Context) {
+        enteredZoneTime[gate.id] = System.currentTimeMillis()
+        triggeredInVisit[gate.id] = false
+        cancelCall(gate.id)
+        val runnable = Runnable { triggerCall(context, gate) }
+        pendingCalls[gate.id] = runnable
+        handler.postDelayed(runnable, gate.delaySeconds * 1000L)
+        notify(context, "${gate.name}: в зоне — звонок через ${gate.delaySeconds} c")
+    }
+
+    fun onZoneExit(gate: Gate) {
+        enteredZoneTime.remove(gate.id)
+        triggeredInVisit.remove(gate.id)
+        cancelCall(gate.id)
+    }
+
+    private fun cancelCall(id: String) {
+        pendingCalls.remove(id)?.let { handler.removeCallbacks(it) }
+    }
+
+    private fun triggerCall(context: Context, gate: Gate) {
+        val now = System.currentTimeMillis()
+        val current = GateStorage.getGates(context).firstOrNull { it.id == gate.id }
+        if (current == null || !current.autoOpenEnabled) {
+            cancelCall(gate.id)
+            return
+        }
+        val loc = lastLocation
+        val dist = loc?.distanceTo(Location("").apply { latitude = current.lat; longitude = current.lon })
+        // Звонок только если пользователь все еще в зоне (допуск 30 м на погрешность GPS)
+        if (loc == null || dist == null || dist > current.radiusMeters + 30f) {
+            triggeredInVisit[gate.id] = false
+            return
+        }
+        // Антидубль звонков: не чаще чем раз в 40 секунд
+        if (now - (lastCallTime[gate.id] ?: 0L) > 40000L) {
+            lastCallTime[gate.id] = now
+            triggeredInVisit[gate.id] = true
+            notify(context, "Открываю: ${current.name}")
+            CallHelper.makeCall(context, current.phone)
+        }
+    }
+
+    private fun notify(context: Context, text: String) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val pi = PendingIntent.getActivity(
+            context, 0,
+            Intent(context, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE
+        )
+        nm.notify(101, NotificationCompat.Builder(context, "gate_ch")
+            .setContentTitle("Шлагбаум: автооткрытие")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+            .setContentIntent(pi)
+            .build())
+    }
 }
