@@ -28,6 +28,7 @@ jobs:
           xml = f"""<?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="{ns}">
               <uses-permission android:name="android.permission.CALL_PHONE" />
+              <uses-permission android:name="android.permission.WAKE_LOCK" />
               <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
               <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
               <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
@@ -44,7 +45,7 @@ jobs:
                       </intent-filter>
                   </activity>
                   <service android:name=".LocationService" android:exported="false" android:foregroundServiceType="location" />
-                                </application>
+              </application>
           </manifest>"""
           open("app/src/main/AndroidManifest.xml", "w").write("\n".join(l.strip() for l in xml.splitlines()))
           '
