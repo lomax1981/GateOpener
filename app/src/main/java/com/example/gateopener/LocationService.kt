@@ -2,6 +2,7 @@ package com.example.gateopener
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -38,7 +39,7 @@ class LocationService : Service() {
     private val stationaryBuffer = ArrayDeque<Location>()
     private var stationarySince = 0L
     private var lowFreqActive = false
-    private var currentZone = null // ID шлагбаума, в котором сейчас находимся
+    private var currentZone: String? = null // ID шлагбаума, в котором сейчас находимся
 
     private val enteredZoneTime = mutableMapOf<String, Long>()
     private val triggeredInVisit = mutableMapOf<String, Boolean>()
@@ -111,7 +112,7 @@ class LocationService : Service() {
         stationaryBuffer.addFirst(loc)
         while (stationaryBuffer.size > 3) stationaryBuffer.removeLast()
         if (stationaryBuffer.size < 3) return
-        val allClose = stationaryBuffer.all { it.distanceTo(stationaryBuffer.first) < 5f }
+        val allClose = stationaryBuffer.all { it.distanceTo(loc) < 5f }
         if (allClose) {
             if (stationarySince == 0L) stationarySince = System.currentTimeMillis()
             else if (System.currentTimeMillis() - stationarySince > 900000L && lowFreqActive) {
@@ -126,7 +127,7 @@ class LocationService : Service() {
     private fun checkGates(loc: Location) {
         val now = System.currentTimeMillis()
         val nm = getSystemService(NotificationManager::class.java)
-        var newZone = null
+        var newZone: String? = null
 
         for (g in GateStorage.getGates(this)) {
             if (!g.autoOpenEnabled) continue
